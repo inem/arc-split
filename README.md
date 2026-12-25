@@ -10,6 +10,22 @@ arc-split --link docs --nth 2      # the second match
 arc-split --links                  # links on the current page, as JSON
 ```
 
+## Install
+
+Needs macOS and the Xcode Command Line Tools.
+
+```sh
+git clone https://github.com/inem/arc-split ~/Code/arc-split
+make -C ~/Code/arc-split
+ln -s ~/Code/arc-split/arc-split ~/.local/bin/arc-split
+```
+
+For the hotkey, add this to `~/.hammerspoon/init.lua`:
+
+```lua
+_G.arcSplit = dofile(os.getenv("HOME") .. "/Code/arc-split/hotkey.lua").start()
+```
+
 ⌃⇧V in Arc does the same as `--clip` (Hammerspoon, `hotkey.lua`).
 
 Exit codes: 0 opened, 2 Arc not running, 3 no permission or no answer,
@@ -26,4 +42,4 @@ prompt, because Arc can send typed text to web search.
 The menu item is found by its English title. The app that runs the command
 needs Accessibility and Automation (Arc) permissions. Arc comes to the front.
 
-Build: `make`. Checked with Arc 1.174.1.
+Checked with Arc 1.174.1.
