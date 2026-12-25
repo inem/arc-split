@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+"""arc-split: open a link in an Arc split next to the current tab.
+
+  arc-split URL            open URL beside the current tab
+  arc-split --clip         open the link from the clipboard
+  arc-split --link TEXT    open a link from the current page whose text or
+                           address contains TEXT (--nth N if several match)
+  arc-split --links [TEXT] list the links on the current page as JSON
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+BUNDLE = "company.thebrowser.Browser"
+
+
+def fail(msg, code=1):
+    print("arc-split: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def osa(script, *args, timeout=6):
+    try:
+        p = subprocess.run(["/usr/bin/osascript", "-", *args], input=script,
+                           capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        fail("Arc did not answer in %d s" % timeout, 3)
+    if p.returncode:
+        fail(p.stderr.strip(), 3)
+    return p.stdout.rstrip("\n")
+
+
+LINKS_JS = """(() => {
+  const seen = new Set(), out = [];
+  for (const a of document.querySelectorAll('a[href]')) {
+    if (!/^https?:/.test(a.href) || seen.has(a.href)) continue;
+    seen.add(a.href);
+    const img = a.querySelector('img[alt]');
+    const text = (a.innerText || a.getAttribute('aria-label') || a.title || (img && img.alt) || '')
+      .trim().replace(/\\s+/g, ' ').slice(0, 200);
+    const r = a.getBoundingClientRect();
+    out.push({text, url: a.href,
+      visible: r.width > 0 && r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth});
+  }
+  return JSON.stringify(out);
+})()"""
+
+
+def page_links():
+    raw = osa('on run argv\ntell application "Arc" to tell active tab of front window '
+              'to return execute javascript (item 1 of argv)\nend run', LINKS_JS)
+    val = json.loads(raw)
+    # Arc hands the JavaScript result back JSON-encoded, so a string is decoded twice.
+    return json.loads(val) if isinstance(val, str) else val
+
+
+def match(links, needle):
+    n = needle.casefold()
+    exact = [l for l in links if l["text"].casefold() == n]
+    found = exact or [l for l in links if n in l["text"].casefold() or n in l["url"].casefold()]
+    return sorted(found, key=lambda l: not l["visible"])
+
+
+def as_url(text):
+    text = text.strip()
+    m = re.search(r"https?://[^\s<>\"']+", text)
+    if m:
+        return m.group(0).rstrip(".,;)")
+    if re.fullmatch(r"[\w-]+(\.[\w-]+)+(:\d+)?(/\S*)?", text) or re.fullmatch(r"localhost(:\d+)?(/\S*)?", text):
+        return "https://" + text if not text.startswith("localhost") else "http://" + text
+    return None
+
+
+ACTIVE_ID = """tell application "Arc"
+try
+return id of active tab of front window
+on error
+return ""
+end try
+end tell"""
+
+# Set the address only on a tab that is new and still blank, never on the old one.
+SET_URL = """on run argv
+tell application "Arc"
+repeat 40 times
+try
+set t to id of active tab of front window
+if t is not (item 1 of argv) and (URL of active tab of front window) contains "about:blank" then
+set URL of active tab of front window to (item 2 of argv)
+return "ok"
+end if
+end try
+delay 0.05
+end repeat
+end tell
+return "no new pane"
+end run"""
+
+
+def open_split(url):
+    helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "open-split")
+    if not os.path.exists(helper):
+        fail("helper is not built, run: make -C " + os.path.dirname(helper), 3)
+    old = osa(ACTIVE_ID)
+    # The prompt gets about:blank, not the link: Arc may treat what is typed
+    # there as a web search, and the link must not go to a search engine.
+    try:
+        p = subprocess.run([helper, "about:blank"], capture_output=True, text=True, timeout=12)
+    except subprocess.TimeoutExpired:
+        fail("Arc did not answer in 12 s", 3)
+    if p.returncode:
+        fail(p.stderr.strip() or "open-split exit %d" % p.returncode, p.returncode)
+    if osa(SET_URL, old, url, timeout=8) != "ok":
+        fail("the split did not open a new pane; the link was not opened", 6)
+    print(url)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="arc-split", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    g = ap.add_mutually_exclusive_group(required=True)
+    g.add_argument("url", nargs="?")
+    g.add_argument("--clip", action="store_true", help="take the link from the clipboard")
+    g.add_argument("--link", metavar="TEXT", help="take a link from the current page")
+    g.add_argument("--links", metavar="TEXT", nargs="?", const="", help="list links as JSON")
+    ap.add_argument("--nth", type=int, help="which match of --link to open, from 1")
+    a = ap.parse_args()
+
+    if a.links is not None:
+        links = page_links()
+        print(json.dumps(match(links, a.links) if a.links else links, ensure_ascii=False, indent=1))
+        return
+    if a.link:
+        found = match(page_links(), a.link)
+        if not found:
+            fail("no link on the page matches: " + a.link, 4)
+        if a.nth is not None:
+            if not 1 <= a.nth <= len(found):
+                fail("--nth %d, but there are %d matches" % (a.nth, len(found)), 4)
+            return open_split(found[a.nth - 1]["url"])
+        if len(found) > 1:
+            lines = ["%d. %s  %s" % (i, l["text"][:80], l["url"]) for i, l in enumerate(found[:20], 1)]
+            fail("%d links match, pick one with --nth:\n%s" % (len(found), "\n".join(lines)), 5)
+        return open_split(found[0]["url"])
+    text = a.url
+    if a.clip:
+        text = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, text=True,
+                              env={**os.environ, "LC_ALL": "en_US.UTF-8"}).stdout
+    url = as_url(text or "")
+    if not url:
+        fail("no link in the clipboard" if a.clip else "not a link: " + (text or ""), 4)
+    open_split(url)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,29 @@
+# arc-split
+
+Opens a link in an Arc split next to the current tab.
+
+```sh
+arc-split https://example.com      # a link
+arc-split --clip                   # the link from the clipboard
+arc-split --link "Learn more"      # a link from the current page, by text or address
+arc-split --link docs --nth 2      # the second match
+arc-split --links                  # links on the current page, as JSON
+```
+
+⌃⇧V in Arc does the same as `--clip` (Hammerspoon, `hotkey.lua`).
+
+Exit codes: 0 opened, 2 Arc not running, 3 no permission or no answer,
+4 no such link or no address prompt, 5 several links match, 6 no new pane.
+
+## How it works
+
+Arc's AppleScript dictionary has no splits. `open-split` (Swift) presses
+View > Add Split View through Accessibility and enters `about:blank` in the
+prompt; its keys go to Arc's process only. `arc-split` then sets the real
+address on the new pane through AppleScript. The link is never typed into the
+prompt, because Arc can send typed text to web search.
+
+The menu item is found by its English title. The app that runs the command
+needs Accessibility and Automation (Arc) permissions. Arc comes to the front.
+
+Build: `make`. Checked with Arc 1.174.1.
