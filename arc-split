@@ -6,6 +6,11 @@
   arc-split --link TEXT    open a link from the current page whose text or
                            address contains TEXT (--nth N if several match)
   arc-split --links [TEXT] list the links on the current page as JSON
+  arc-split --state ID     print "open" or "closed" for the pane with this id
+  arc-split --close ID     close the pane with this id
+
+With --json the opening forms print {"url": ..., "tab": ID}; keep the id to ask
+about the pane or close it later.
 """
 import argparse
 import json
@@ -91,7 +96,7 @@ try
 set t to id of active tab of front window
 if t is not (item 1 of argv) and (URL of active tab of front window) contains "about:blank" then
 set URL of active tab of front window to (item 2 of argv)
-return "ok"
+return "ok " & t
 end if
 end try
 delay 0.05
@@ -100,8 +105,43 @@ end tell
 return "no new pane"
 end run"""
 
+# A pane is a tab; it may sit in any window, and in a space that is not shown.
+TAB_STATE = """on run argv
+tell application "Arc"
+repeat with w in windows
+if (count of (tabs of w whose id is (item 1 of argv))) > 0 then return "open"
+end repeat
+end tell
+return "closed"
+end run"""
 
-def open_split(url):
+TAB_CLOSE = """on run argv
+tell application "Arc"
+repeat with w in windows
+if (count of (tabs of w whose id is (item 1 of argv))) > 0 then
+tell w to close (first tab whose id is (item 1 of argv))
+return "closed"
+end if
+end repeat
+end tell
+return "closed"
+end run"""
+
+
+def arc_running():
+    return subprocess.run(["/usr/bin/pgrep", "-x", "Arc"], capture_output=True).returncode == 0
+
+
+def tab_state(tab):
+    # Asking a quit Arc would launch it.
+    return osa(TAB_STATE, tab, timeout=10) if arc_running() else "closed"
+
+
+def tab_close(tab):
+    return osa(TAB_CLOSE, tab, timeout=10) if arc_running() else "closed"
+
+
+def open_split(url, as_json=False):
     helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "open-split")
     if not os.path.exists(helper):
         fail("helper is not built, run: make -C " + os.path.dirname(helper), 3)
@@ -114,9 +154,10 @@ def open_split(url):
         fail("Arc did not answer in 12 s", 3)
     if p.returncode:
         fail(p.stderr.strip() or "open-split exit %d" % p.returncode, p.returncode)
-    if osa(SET_URL, old, url, timeout=8) != "ok":
+    res = osa(SET_URL, old, url, timeout=8)
+    if not res.startswith("ok "):
         fail("the split did not open a new pane; the link was not opened", 6)
-    print(url)
+    print(json.dumps({"url": url, "tab": res[3:]}) if as_json else url)
 
 
 def main():
@@ -127,9 +168,16 @@ def main():
     g.add_argument("--clip", action="store_true", help="take the link from the clipboard")
     g.add_argument("--link", metavar="TEXT", help="take a link from the current page")
     g.add_argument("--links", metavar="TEXT", nargs="?", const="", help="list links as JSON")
+    g.add_argument("--state", metavar="ID", help="is the pane with this id open")
+    g.add_argument("--close", metavar="ID", help="close the pane with this id")
+    ap.add_argument("--json", action="store_true", help="print the opened link and pane id as JSON")
     ap.add_argument("--nth", type=int, help="which match of --link to open, from 1")
     a = ap.parse_args()
 
+    if a.state is not None:
+        return print(tab_state(a.state))
+    if a.close is not None:
+        return print(tab_close(a.close))
     if a.links is not None:
         links = page_links()
         print(json.dumps(match(links, a.links) if a.links else links, ensure_ascii=False, indent=1))
@@ -141,11 +189,11 @@ def main():
         if a.nth is not None:
             if not 1 <= a.nth <= len(found):
                 fail("--nth %d, but there are %d matches" % (a.nth, len(found)), 4)
-            return open_split(found[a.nth - 1]["url"])
+            return open_split(found[a.nth - 1]["url"], a.json)
         if len(found) > 1:
             lines = ["%d. %s  %s" % (i, l["text"][:80], l["url"]) for i, l in enumerate(found[:20], 1)]
             fail("%d links match, pick one with --nth:\n%s" % (len(found), "\n".join(lines)), 5)
-        return open_split(found[0]["url"])
+        return open_split(found[0]["url"], a.json)
     text = a.url
     if a.clip:
         text = subprocess.run(["/usr/bin/pbpaste"], capture_output=True, text=True,
@@ -153,7 +201,7 @@ def main():
     url = as_url(text or "")
     if not url:
         fail("no link in the clipboard" if a.clip else "not a link: " + (text or ""), 4)
-    open_split(url)
+    open_split(url, a.json)
 
 
 if __name__ == "__main__":

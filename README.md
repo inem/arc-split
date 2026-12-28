@@ -8,6 +8,9 @@ arc-split --clip                   # the link from the clipboard
 arc-split --link "Learn more"      # a link from the current page, by text or address
 arc-split --link docs --nth 2      # the second match
 arc-split --links                  # links on the current page, as JSON
+arc-split --json https://example.com   # prints {"url": ..., "tab": ID} for the new pane
+arc-split --state ID               # "open" or "closed" for that pane
+arc-split --close ID               # close that pane
 ```
 
 ## Install
