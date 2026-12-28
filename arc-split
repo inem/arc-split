@@ -6,6 +6,8 @@
   arc-split --link TEXT    open a link from the current page whose text or
                            address contains TEXT (--nth N if several match)
   arc-split --links [TEXT] list the links on the current page as JSON
+  arc-split --urls         print the address of every pane of the split in front
+  arc-split --copy         copy those addresses to the clipboard, one per line
   arc-split --state ID     print "open" or "closed" for the pane with this id
   arc-split --close ID     close the pane with this id
 
@@ -128,6 +130,19 @@ return "closed"
 end run"""
 
 
+def split_urls():
+    helper = os.path.join(os.path.dirname(os.path.realpath(__file__)), "split-urls")
+    if not os.path.exists(helper):
+        fail("helper is not built, run: make -C " + os.path.dirname(helper), 3)
+    try:
+        p = subprocess.run([helper], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        fail("Arc did not answer in 15 s", 3)
+    if p.returncode:
+        fail(p.stderr.strip() or "split-urls exit %d" % p.returncode, p.returncode)
+    return p.stdout.split()
+
+
 def arc_running():
     return subprocess.run(["/usr/bin/pgrep", "-x", "Arc"], capture_output=True).returncode == 0
 
@@ -168,12 +183,20 @@ def main():
     g.add_argument("--clip", action="store_true", help="take the link from the clipboard")
     g.add_argument("--link", metavar="TEXT", help="take a link from the current page")
     g.add_argument("--links", metavar="TEXT", nargs="?", const="", help="list links as JSON")
+    g.add_argument("--urls", action="store_true", help="print the addresses of the panes in front")
+    g.add_argument("--copy", action="store_true", help="copy the addresses of the panes in front")
     g.add_argument("--state", metavar="ID", help="is the pane with this id open")
     g.add_argument("--close", metavar="ID", help="close the pane with this id")
     ap.add_argument("--json", action="store_true", help="print the opened link and pane id as JSON")
     ap.add_argument("--nth", type=int, help="which match of --link to open, from 1")
     a = ap.parse_args()
 
+    if a.urls or a.copy:
+        text = "\n".join(split_urls())
+        if a.copy:
+            subprocess.run(["/usr/bin/pbcopy"], input=text, text=True,
+                           env={**os.environ, "LC_ALL": "en_US.UTF-8"}, check=True)
+        return print(text)
     if a.state is not None:
         return print(tab_state(a.state))
     if a.close is not None:

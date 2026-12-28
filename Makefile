@@ -1,2 +1,4 @@
-open-split: open-split.swift
+all: open-split split-urls
+
+%: %.swift
 	swiftc -O $< -o $@
